@@ -15,9 +15,24 @@
     <child  link="arm_base"/>
   </joint>
 
+  <ros2_control name="GazeboSimSystem" type="system">
+    <hardware>
+      <plugin>gz_ros2_control/GazeboSimSystem</plugin>
+    </hardware>
+    <joint name="BASE_Y"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="BASE_R"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="BASE_P"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="ELBOW_P"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="ELBOW_Y"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="WRIST_P"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="WRIST_Y"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="GRIPPER0"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+    <joint name="GRIPPER1"><command_interface name="effort"/><state_interface name="position"/><state_interface name="velocity"/></joint>
+  </ros2_control>
+
   <gazebo>
-    <plugin filename="libgazebo_ros_control.so" name="gazebo_ros_control">
-      <robotNamespace>/</robotNamespace>
+    <plugin filename="gz_ros2_control-system" name="gz_ros2_control::GazeboSimROS2ControlPlugin">
+      <parameters>$(find irsl_mobile_arm)/config/ros2_controllers.yaml</parameters>
     </plugin>
   </gazebo>
 

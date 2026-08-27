@@ -1,119 +1,65 @@
-# Simple move
+# Simple Move (ROS 2 Jazzy)
 
-Simple mobile base and arm sample
+Mobile base and arm sample ported to ROS 2 Jazzy. It uses `ros_gz_sim` (Gazebo Harmonic), `gz_ros2_control`, Nav2, and `slam_toolbox`.
 
-## 実行方法
-
-```bash
-sudo mkdir -p /irsl_ws/src
-sudo chown -R $USER:$USER /irsl_ws
-cd /irsl_ws/src
-git clone https://github.com/IRSL-tut/irsl_mobile_arm
-cd /irsl_ws
-rosdep update
-rosdep install -r --ignore-src --from-path src
-catkin build
-source /irsl_ws/devel/setup.bash
-```
-
-### ロボットベースのみ
-```bash
-roslaunch irsl_mobile_arm run_base.launch run_gazebo:=true ## gazeboのlaunch
-rosrun rviz rviz -d simple_move.rviz ##
-```
-
-- いい感じのところに 2D pose estimate (rviz上)
-- 適度なところへ goal を設定 (rviz上)
-
-### アーム付きベース
-```bash
-roslaunch irsl_mobile_arm run_base.launch run_gazebo:=true use_arm:=true
-```
-
-### ros_bridgeを使う
-```bash
-roslaunch irsl_mobile_arm run_base.launch run_gazebo:=true use_arm:=true use_rosbridge:=true
-```
-
-- webページにアクセス
-https://localhost/base_arm/img_joy.html?wsport=9909&wsaddr=localhost&ssl=1
-
-### ダミーのオドメトリの出力 / Dummy odometry
-
-twistを積算するダミーのオドメトリを使用する
+## Build
 
 ```bash
-roslaunch irsl_mobile_arm run_base.launch run_gazebo:=true use_dummy_odom:=true ## gazeboのlaunch, ダミーのオドメトリ
+mkdir -p ~/irsl_ws/src
+cd ~/irsl_ws/src
+git clone https://github.com/IRSL-tut/irsl_mobile_arm.git
+cd ~/irsl_ws
+source /opt/ros/jazzy/setup.bash
+rosdep install --from-paths src --ignore-src -r -y
+colcon build --packages-select irsl_mobile_arm
+source install/setup.bash
 ```
 
-
-### Making map
-
-マップを作る
+Install the Jazzy packages required for simulation and navigation if `rosdep` cannot resolve them in your environment:
 
 ```bash
-roslaunch irsl_mobile_arm run_base.launch run_gazebo:=true making_map:=true ## gazeboのlaunch, マップを作る
+sudo apt install ros-jazzy-ros-gz-sim ros-jazzy-gz-ros2-control \
+    ros-jazzy-navigation2 ros-jazzy-nav2-bringup ros-jazzy-slam-toolbox \
+    ros-jazzy-teleop-twist-joy ros-jazzy-joy ros-jazzy-rosbridge-server \
+    ros-jazzy-urg-node ros-jazzy-usb-cam python3-scipy
 ```
 
-cmd_velを出力するもの(twist_joyやtwist_keyboard)でロボットを動かす。
+## Run
 
-マップの保存
+Start the mobile base simulation, robot state publisher, dummy odometry, and Nav2 localization:
 
 ```bash
-rosrun map_server map_saver -f map
+ros2 launch irsl_mobile_arm run_base.launch.py
 ```
 
-
-### Real Robot
-
-マップを作る
-
-- ターミナル1
-    ```bash
-    roslaunch irsl_mobile_arm urg_node.launch
-    ```
-- ターミナル2
-    ```bash
-    roslaunch irsl_mobile_arm run_base.launch run_gazebo:=false making_map:=true use_dummy_odom:=true
-    ```
-
-
-### URDF
-
-URDF ファイルは修正の必要ないとは思うが
-
-xacro base.urdf.xacro > simple_move.urdf ## aero_ros_pkg 直下で
-
-libgazebo_force_move の所を修正
-
-## 実行方法 ( Windows )
+Start the arm configuration and ROS 2 controllers:
 
 ```bash
-git clone https://github.com/IRSL-tut/irsl_docker_irsl_system
+ros2 launch irsl_mobile_arm run_base.launch.py use_arm:=true
 ```
 
-## OLD information
+Use SLAM instead of a saved map:
 
-export ROS_PACKAGE_PATH=$(pwd)/..:$ROS_PACKAGE_PATH
-
-### インストールが必要なもの
-
-他も必要かもしれない
-
-``` bash
-sudo apt install \
-ros-noetic-gazebo-plugins \
-ros-noetic-move-base \
-ros-noetic-amcl \
-ros-noetic-map-server \
-ros-noetic-teb-local-planner \
-ros-noetic-dwa-local-planner \
-ros-noetic-global-planner  \
-ros-noetic-slam-gmapping  \
-ros-noetic-teleop-twist-keyboard
-
+```bash
+ros2 launch irsl_mobile_arm run_base.launch.py making_map:=true
 ```
 
-## OLD information2
+For a physical robot with a Hokuyo URG:
 
-このディレクトリを /tmp/simple_move に置く (シンボリックリンクでもよい)
+```bash
+ros2 launch irsl_mobile_arm run_realrobot.launch.py
+```
+
+The trajectory endpoint is `/omni_base_controller/follow_joint_trajectory`. The Nav2 planning sample is available through:
+
+```bash
+ros2 run irsl_mobile_arm make_plan_sample.py
+```
+
+## Migration Notes
+
+The original XML `*.launch` files remain in this repository as ROS 1 references. Use the `*.launch.py` files with ROS 2.
+
+`simple_move.urdf`, generated `base_arm.urdf`, and `gazebo_plugins.xacro` still contain Gazebo Classic `libgazebo_ros_*` sensor and planar-motion plugins. Gazebo Harmonic does not load those plugins. The Jazzy launch uses `ros_gz_sim` for world/model spawning and `gz_ros2_control` for the arm, but laser, camera, and planar base motion need `gz-sim` system plugins plus `ros_gz_bridge` mappings before simulated sensor data and physical base motion are available. The `dummy_odom_node.py` remains suitable for topic-level Nav2 testing only; it does not move the Gazebo model.
+
+The physical serial base driver (`com_serial/sub_twist_node.py`) was not part of this package and needs its own ROS 2 port.

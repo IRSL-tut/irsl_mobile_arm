@@ -1,0 +1,37 @@
+controller_manager:
+  ros__parameters:
+    update_rate: 100
+
+    joint_state_broadcaster:
+      type: joint_state_broadcaster/JointStateBroadcaster
+    arm_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+    gripper_controller:
+      type: joint_trajectory_controller/JointTrajectoryController
+
+arm_controller:
+  ros__parameters:
+    joints:
+      - BASE_Y
+      - BASE_R
+      - BASE_P
+      - ELBOW_P
+      - ELBOW_Y
+      - WRIST_P
+      - WRIST_Y
+    command_interfaces:
+      - effort
+    state_interfaces:
+      - position
+      - velocity
+
+gripper_controller:
+  ros__parameters:
+    joints:
+      - GRIPPER0
+      - GRIPPER1
+    command_interfaces:
+      - effort
+    state_interfaces:
+      - position
+      - velocity

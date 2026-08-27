@@ -1,49 +1,59 @@
-import rospy
-from nav_msgs.srv import GetPlan
-from nav_msgs.msg import Path
-from geometry_msgs.msg import PoseStamped
+#!/usr/bin/env python3
 
-class MakePlanSampleNode():
+import rclpy
+from geometry_msgs.msg import PoseStamped
+from nav2_msgs.srv import ComputePathToPose
+from nav_msgs.msg import Path
+from rclpy.node import Node
+
+class MakePlanSampleNode(Node):
     def __init__(self):
-        self.pub = rospy.Publisher('make_plan_path', Path, queue_size=1)
-        try:
-            rospy.wait_for_service('/move_base/make_plan', timeout=10.0)
-            self.make_plan_srv = rospy.ServiceProxy('/move_base/make_plan', GetPlan)
-        except Exception as e:
-            rospy.logerr(f"error: {e}")
-            exit(1)
+        super().__init__('make_plan_sample')
+        self.publisher = self.create_publisher(Path, 'make_plan_path', 10)
+        self.make_plan_client = self.create_client(ComputePathToPose, 'compute_path_to_pose')
 
     def make_plan(self):
-        try:
-            start = PoseStamped()
-            start.header.stamp = rospy.Time.now()
-            start.header.frame_id = "map"
-            start.pose.position.x = 1.8
-            start.pose.position.y = 2.0
-            start.pose.position.z = 0.0
+        if not self.make_plan_client.wait_for_service(timeout_sec=10.0):
+            self.get_logger().error('compute_path_to_pose service is unavailable.')
+            return False
 
-            goal = PoseStamped()
-            goal.header.stamp = rospy.Time.now()
-            goal.header.frame_id = "map"
-            goal.pose.position.x = 1.8
-            goal.pose.position.y = -2.0
-            goal.pose.position.z = 0.0
+        timestamp = self.get_clock().now().to_msg()
+        start = PoseStamped()
+        start.header.stamp = timestamp
+        start.header.frame_id = 'map'
+        start.pose.position.x = 1.8
+        start.pose.position.y = 2.0
+        start.pose.orientation.w = 1.0
 
-            resp = self.make_plan_srv(start, goal, 1.0)
+        goal = PoseStamped()
+        goal.header.stamp = timestamp
+        goal.header.frame_id = 'map'
+        goal.pose.position.x = 1.8
+        goal.pose.position.y = -2.0
+        goal.pose.orientation.w = 1.0
 
-            msg = Path()
-            msg.header.stamp = rospy.Time.now()
-            msg.header.frame_id = "map"
-            msg.poses = resp.plan.poses
+        request = ComputePathToPose.Request()
+        request.start = start
+        request.goal = goal
+        request.use_start = True
+        future = self.make_plan_client.call_async(request)
+        rclpy.spin_until_future_complete(self, future)
 
-            rospy.sleep(0.3)
-            self.pub.publish(msg)
-        except Exception as e:
-            rospy.logerr(f"error: {e}")
-        else:
-            rospy.loginfo("make plan success")
+        if future.result() is None:
+            self.get_logger().error(f'Path planning failed: {future.exception()}')
+            return False
 
-if __name__ == "__main__":
-    rospy.init_node("make_plan_sample")
+        path = future.result().path
+        path.header.stamp = self.get_clock().now().to_msg()
+        self.publisher.publish(path)
+        self.get_logger().info('Path planning succeeded.')
+        return True
+
+if __name__ == '__main__':
+    rclpy.init()
     node = MakePlanSampleNode()
-    node.make_plan()
+    try:
+        node.make_plan()
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

@@ -1,106 +1,87 @@
 #!/usr/bin/env python3
 
-import rospy
-import tf
 import math
+import rclpy
+from geometry_msgs.msg import TransformStamped, Twist
 from nav_msgs.msg import Odometry
-from geometry_msgs.msg import Twist
+from rclpy.node import Node
+from tf2_ros import TransformBroadcaster
 
-_g_br_  = None
-_g_pub_ = None
+class DummyOdometryPublisher(Node):
+    def __init__(self):
+        super().__init__('dummy_odom_publisher')
+        self.declare_parameter('child_frame', 'base_link')
+        self.child_frame = self.get_parameter('child_frame').value
+        self.odom_publisher = self.create_publisher(Odometry, 'odom', 10)
+        self.transform_broadcaster = TransformBroadcaster(self)
+        self.create_subscription(Twist, 'cmd_vel', self.twist_callback, 10)
+        self.create_timer(0.04, self.publish_odometry)
 
-_g_x = 0.0
-_g_y = 0.0
-_g_th = 0.0
+        self.x = 0.0
+        self.y = 0.0
+        self.theta = 0.0
+        self.previous_velocity = Twist()
+        self.previous_time = None
 
-_prev_vx = 0.0
-_prev_vy = 0.0
-_prev_vth = 0.0
+    def twist_callback(self, message):
+        now = self.get_clock().now()
+        if self.previous_time is not None:
+            elapsed = (now - self.previous_time).nanoseconds / 1e9
+            cosine = math.cos(self.theta)
+            sine = math.sin(self.theta)
+            self.x += elapsed * (
+                cosine * self.previous_velocity.linear.x - sine * self.previous_velocity.linear.y
+            )
+            self.y += elapsed * (
+                sine * self.previous_velocity.linear.x + cosine * self.previous_velocity.linear.y
+            )
+            self.theta += elapsed * self.previous_velocity.angular.z
 
-_prev_tm = None
+        self.previous_velocity = message
+        self.previous_time = now
 
-def publishOdom(tm, child_frame='base_link'):
-    om_msg = Odometry()
+    def publish_odometry(self):
+        timestamp = self.get_clock().now().to_msg()
+        half_theta = self.theta * 0.5
 
-    ## om_msg.header = twist_msg.header ##
-    om_msg.header.stamp = tm
-    om_msg.header.frame_id = 'odom'
-    om_msg.child_frame_id  = child_frame
+        odometry = Odometry()
+        odometry.header.stamp = timestamp
+        odometry.header.frame_id = 'odom'
+        odometry.child_frame_id = self.child_frame
+        odometry.pose.covariance = [0.01, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                     0.0, 0.01, 0.0, 0.0, 0.0, 0.0,
+                                     0.0, 0.0, 10.0, 0.0, 0.0, 0.0,
+                                     0.0, 0.0, 0.0, 10.0, 0.0, 0.0,
+                                     0.0, 0.0, 0.0, 0.0, 10.0, 0.0,
+                                     0.0, 0.0, 0.0, 0.0, 0.0, 0.1]
+        odometry.pose.pose.position.x = self.x
+        odometry.pose.pose.position.y = self.y
+        odometry.pose.pose.orientation.z = math.sin(half_theta)
+        odometry.pose.pose.orientation.w = math.cos(half_theta)
+        odometry.twist.covariance = [0.004, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                      0.0, 0.004, 0.0, 0.0, 0.0, 0.0,
+                                      0.0, 0.0, 10.0, 0.0, 0.0, 0.0,
+                                      0.0, 0.0, 0.0, 10.0, 0.0, 0.0,
+                                      0.0, 0.0, 0.0, 0.0, 10.0, 0.0,
+                                      0.0, 0.0, 0.0, 0.0, 0.0, 0.04]
+        odometry.twist.twist = self.previous_velocity
+        self.odom_publisher.publish(odometry)
 
-    om_msg.pose.covariance[0]  = 0.01
-    om_msg.pose.covariance[7]  = 0.01
-    om_msg.pose.covariance[14] = 10.0 #
-    om_msg.pose.covariance[21] = 10.0 #
-    om_msg.pose.covariance[28] = 10.0 #
-    om_msg.pose.covariance[35] = 0.1
-    om_msg.pose.pose.position.x = _g_x
-    om_msg.pose.pose.position.y = _g_y
-    om_msg.pose.pose.position.z = 0.0
-    om_msg.pose.pose.orientation.x = 0.0
-    om_msg.pose.pose.orientation.y = 0.0
-    om_msg.pose.pose.orientation.z = math.sin(_g_th*0.5)
-    om_msg.pose.pose.orientation.w = math.cos(_g_th*0.5)
-
-    om_msg.twist.covariance[0]  = 0.004
-    om_msg.twist.covariance[7]  = 0.004
-    om_msg.twist.covariance[14] = 10.0 #
-    om_msg.twist.covariance[21] = 10.0 #
-    om_msg.twist.covariance[28] = 10.0 #
-    om_msg.twist.covariance[35] = 0.04
-    om_msg.twist.twist.linear.x = _prev_vx # twist_msg.twist.linear.x
-    om_msg.twist.twist.linear.y = _prev_vy # twist_msg.twist.linear.y
-    ## om_msg.twist.twist.linear.z = 0.0
-    ##om_msg.twist.twist.angular.x = 0.0
-    ##om_msg.twist.twist.angular.y = 0.0
-    om_msg.twist.twist.angular.z = _prev_vth # twist_msg.twist.angular.z
-
-    _g_pub_.publish(om_msg)
-
-def publishTf(tm, child_frame='base_link'):
-    _g_br_.sendTransform((_g_x, _g_y, 0.0),
-                         (0.0, 0.0, math.sin(_g_th*0.5), math.cos(_g_th*0.5)),
-                         tm,      ## msg.header.stamp
-                         child_frame,
-                         'odom')
-
-def callback(*args):
-    now = rospy.Time.now()
-    publishOdom(now)
-    publishTf(now)
-
-def callback_twist(msg):
-    global _g_x, _g_y, _g_th, _prev_vx, _prev_vy, _prev_vth, _prev_tm
-    now = rospy.Time.now()
-    if _prev_tm is None:
-        _prev_vx  = msg.linear.x
-        _prev_vy  = msg.linear.y
-        _prev_vth = msg.angular.z
-        _prev_tm  = now
-        return
-    else:
-        tm = (now - _prev_tm).to_sec()
-        #
-        cs = math.cos(_g_th)
-        ss = math.sin(_g_th)
-        #_g_x  += tm * ( cs * msg.linear.x - ss * msg.linear.y )
-        #_g_y  += tm * ( ss * msg.linear.x + cs * msg.linear.y )
-        #_g_th += tm * msg.angular.z
-        _g_x  += tm * ( cs * _prev_vx - ss * _prev_vy )
-        _g_y  += tm * ( ss * _prev_vx + cs * _prev_vy )
-        _g_th += tm * _prev_vth
-
-        _prev_vx  = msg.linear.x
-        _prev_vy  = msg.linear.y
-        _prev_vth = msg.angular.z
-        _prev_tm  = now
+        transform = TransformStamped()
+        transform.header.stamp = timestamp
+        transform.header.frame_id = 'odom'
+        transform.child_frame_id = self.child_frame
+        transform.transform.translation.x = self.x
+        transform.transform.translation.y = self.y
+        transform.transform.rotation.z = math.sin(half_theta)
+        transform.transform.rotation.w = math.cos(half_theta)
+        self.transform_broadcaster.sendTransform(transform)
 
 if __name__ == '__main__':
-    rospy.init_node('dummy_odom_publisher')
-
-    _g_br_  = tf.TransformBroadcaster()
-    _g_pub_ = rospy.Publisher('odom', Odometry)
-
-    sub = rospy.Subscriber('cmd_vel', Twist, callback_twist)
-    tm  = rospy.Timer(rospy.Duration(0.04), callback) ## 25Hz(0.04 sec)
-
-    rospy.spin()
+    rclpy.init()
+    node = DummyOdometryPublisher()
+    try:
+        rclpy.spin(node)
+    finally:
+        node.destroy_node()
+        rclpy.shutdown()

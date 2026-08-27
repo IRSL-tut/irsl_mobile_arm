@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
 
-import rospy
-import actionlib
-import control_msgs.msg
-from std_msgs.msg import Header
-from geometry_msgs.msg import Twist, Vector3
-import nav_msgs.msg
-
 import math
-import scipy.interpolate
 import numpy as np
+import rclpy
+import scipy.interpolate
+from control_msgs.action import FollowJointTrajectory
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
+from rclpy.action import ActionServer, CancelResponse, GoalResponse
+from rclpy.callback_groups import ReentrantCallbackGroup
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
 
-from cnoid.IRSLCoords import coordinates
 
-def interpolate1D(tt, yy):
+def interpolate1d(tt, yy):
     vv = [0.0]
     for idx in range(1, len(tt)-1):
         v_prev = (yy[idx] - yy[idx-1])/(tt[idx] - tt[idx-1])
@@ -36,9 +36,9 @@ def interpolate1D(tt, yy):
     return ff
 
 def interpolate(tt, xx, yy, th, rate):
-    ffx  = interpolate1D(tt, xx)
-    ffy  = interpolate1D(tt, yy)
-    ffth = interpolate1D(tt, th)
+    ffx = interpolate1d(tt, xx)
+    ffy = interpolate1d(tt, yy)
+    ffth = interpolate1d(tt, th)
     #
     npt = [ np.linspace(st, ed, num=(math.floor( (ed - st)*rate ) + 1))[:-1] for st, ed in zip(tt[0:-1], tt[1:]) ]
     #
@@ -66,56 +66,70 @@ def interpolate(tt, xx, yy, th, rate):
 #new, xnew = func(tt, yy)
 #plt.plot(np.array(tt), np.array(yy), 'o', np.array(tnew), np.array(xnew), '-'); plt.show()
 
-class OdomTrajectoryAction(object):
-    def __init__(self, name, rate=100):
-        self.set_parameters();
-        self._action_name = name
-        self._twist_pub = rospy.Publisher('cmd_vel', Twist, queue_size=1)
-        self._odom_sub  = rospy.Subscriber('odom', nav_msgs.msg.Odometry, self.odom_cb, queue_size=1)
-        self._as = actionlib.SimpleActionServer(self._action_name + '/follow_joint_trajectory',
-                                                control_msgs.msg.FollowJointTrajectoryAction,
-                                                execute_cb=self.execute_cb, auto_start = False)
+class OdomTrajectoryAction(Node):
+    def __init__(self):
+        super().__init__('omni_base_controller')
+        self.declare_parameter('rate', 100.0)
+        self._rate = self.get_parameter('rate').value
+        self._callback_group = ReentrantCallbackGroup()
+        self._twist_pub = self.create_publisher(Twist, 'cmd_vel', 10)
+        self._odom_sub = self.create_subscription(
+            Odometry, 'odom', self.odom_cb, 10, callback_group=self._callback_group
+        )
+        self._action_server = ActionServer(
+            self,
+            FollowJointTrajectory,
+            'omni_base_controller/follow_joint_trajectory',
+            execute_callback=self.execute_cb,
+            goal_callback=self.goal_cb,
+            cancel_callback=self.cancel_cb,
+            callback_group=self._callback_group,
+        )
         self._current_odom = None
-        self._as.start()
-
-    def set_parameters(self):
-        self._rate = 100
-        if rospy.has_param('~rate'):
-            rate = rospy.get_param('~rate')
-
-    def gen_feedback(self):
-        pass
 
     def odom_cb(self, msg):
         self._current_odom = msg
 
-    def execute_cb(self, goal):
-        ### check time mode or immediately
-        # base_tm = goal.trajectory.header.stamp
-        # rospy.getTime()
-        #goal.trajectory.header.frame_id
+    def goal_cb(self, goal):
+        required_joints = {'odom_x', 'odom_y', 'odom_t'}
+        if not required_joints.issubset(goal.trajectory.joint_names):
+            self.get_logger().warning(
+                'Rejecting trajectory without odom_x, odom_y, and odom_t joints.'
+            )
+            return GoalResponse.REJECT
+        if not goal.trajectory.points:
+            self.get_logger().warning('Rejecting an empty trajectory.')
+            return GoalResponse.REJECT
+        return GoalResponse.ACCEPT
+
+    def cancel_cb(self, _goal_handle):
+        return CancelResponse.ACCEPT
+
+    def execute_cb(self, goal_handle):
+        goal = goal_handle.request
+        result = FollowJointTrajectory.Result()
         absolute_ = True
         if self._current_odom is None:
             absolute_ = False
-            rospy.logwarn('do not receive odom')
+            self.get_logger().warning('No odometry received; treating trajectory as relative.')
         else:
             odom_ = self._current_odom
-            cds = coordinates([odom_.pose.pose.position.x, odom_.pose.pose.position.y, odom_.pose.pose.position.z],
-                              [odom_.pose.pose.orientation.x, odom_.pose.pose.orientation.y, odom_.pose.pose.orientation.z, odom_.pose.pose.orientation.w])
-            odom_x = cds.pos[0]
-            odom_y = cds.pos[1]
-            odom_t = cds.RPY[2]
+            odom_x = odom_.pose.pose.position.x
+            odom_y = odom_.pose.pose.position.y
+            orientation = odom_.pose.pose.orientation
+            odom_t = math.atan2(
+                2.0 * (orientation.w * orientation.z + orientation.x * orientation.y),
+                1.0 - 2.0 * (orientation.y ** 2 + orientation.z ** 2),
+            )
 
         jnames_ = goal.trajectory.joint_names
         points_ = goal.trajectory.points
 
         if not 'odom_x' in jnames_ or not 'odom_y' in jnames_ or not 'odom_t' in jnames_:
-            _result = control_msgs.msg.FollowJointTrajectoryResult()
-            _result.error_code   = -2
-            _result.error_string = 'invalid joint_names / {}'.format(jnames_)
-            self._as.set_succeeded(_result)
-            rospy.logwarn('invalid joint_names / {}'.format(jnames_))
-            return
+            result.error_code = FollowJointTrajectory.Result.INVALID_JOINTS
+            result.error_string = 'invalid joint_names / {}'.format(jnames_)
+            goal_handle.abort()
+            return result
 
         x_index = jnames_.index('odom_x')
         y_index = jnames_.index('odom_y')
@@ -132,7 +146,7 @@ class OdomTrajectoryAction(object):
             yy = [0.0]
             zz = [0.0]
         for p in points_:
-            from_start = p.time_from_start.to_sec()
+            from_start = p.time_from_start.sec + p.time_from_start.nanosec / 1e9
             tt.append(from_start)
             xx.append(p.positions[x_index])
             yy.append(p.positions[y_index])
@@ -140,7 +154,7 @@ class OdomTrajectoryAction(object):
 
         newtt, newxx, newyy, newzz = interpolate(tt, xx, yy, zz, self._rate)
 
-        r = rospy.Rate(self._rate)
+        rate = self.create_rate(self._rate)
         dt = 1.0/self._rate
         success = True
         prev_xx = xx[0]
@@ -148,9 +162,9 @@ class OdomTrajectoryAction(object):
         prev_zz = zz[0]
         cntr = 0
         while len(newxx) > 0:
-            if self._as.is_preempt_requested():
-                rospy.logwarn('{}: Preempted'.format(self._action_name))
-                self._as.set_preempted()
+            if goal_handle.is_cancel_requested:
+                self.get_logger().info('Trajectory goal canceled.')
+                goal_handle.canceled()
                 success = False
                 self._twist_pub.publish(Twist())
                 break
@@ -166,36 +180,46 @@ class OdomTrajectoryAction(object):
             vy = - wvx * sz + wvy  * cz
             vz = (zz_ - prev_zz)*self._rate
             #
-            msg = Twist(linear=Vector3(x=vx, y=vy), angular=Vector3(z=vz))
+            msg = Twist()
+            msg.linear.x = vx
+            msg.linear.y = vy
+            msg.angular.z = vz
             self._twist_pub.publish(msg)
             #
-            feedback_ = control_msgs.msg.FollowJointTrajectoryFeedback(header=Header(stamp=rospy.Time.now()))
-            feedback_.joint_names = jnames_
-            feedback_.desired.positions  = [xx_, yy_, zz_]
-            feedback_.desired.velocities = [vx, vy, vz ]
-            feedback_.desired.time_from_start = rospy.Duration(cntr * dt)
-            self._as.publish_feedback(feedback_)
+            feedback = FollowJointTrajectory.Feedback()
+            feedback.header.stamp = self.get_clock().now().to_msg()
+            feedback.joint_names = jnames_
+            feedback.desired.positions = [xx_, yy_, zz_]
+            feedback.desired.velocities = [vx, vy, vz]
+            seconds = cntr * dt
+            feedback.desired.time_from_start.sec = int(seconds)
+            feedback.desired.time_from_start.nanosec = int((seconds % 1.0) * 1e9)
+            goal_handle.publish_feedback(feedback)
             #
             prev_xx = xx_
             prev_yy = yy_
             prev_zz = zz_
             cntr += 1
-            r.sleep()
+            rate.sleep()
         ##
         self._twist_pub.publish(Twist())
         if success:
-            ###
-            _result = control_msgs.msg.FollowJointTrajectoryResult()
-            _result.error_code   = 0
-            _result.error_string = ''
-            rospy.loginfo('%s: Succeeded' % self._action_name)
-            self._as.set_succeeded(_result)
+            result.error_code = FollowJointTrajectory.Result.SUCCESSFUL
+            result.error_string = ''
+            self.get_logger().info('Trajectory goal succeeded.')
+            goal_handle.succeed()
+        return result
 
 if __name__ == '__main__':
-    rospy.init_node('omni_base_controller')
-
-    server = OdomTrajectoryAction(rospy.get_name())
-    rospy.spin()
+    rclpy.init()
+    server = OdomTrajectoryAction()
+    executor = MultiThreadedExecutor()
+    executor.add_node(server)
+    try:
+        executor.spin()
+    finally:
+        server.destroy_node()
+        rclpy.shutdown()
 
 ### GOAL
 #trajectory_msgs/JointTrajectory trajectory
